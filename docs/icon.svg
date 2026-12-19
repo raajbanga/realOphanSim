@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Ophan: wheels within wheels, drawn from the simulator's halo display. The 22 degree ring
+       around the sun, the gull-wing tangent arc resting on top of it, and the parhelic circle
+       sweeping through the sun as a wide arc. -->
+  <rect width="1024" height="1024" rx="224" fill="#0F2747"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round">
+    <circle cx="512" cy="560" r="230"/>
+    <path d="M300 262 Q430 330 512 330 Q594 330 724 262"/>
+    <path d="M140 400 Q512 720 884 400"/>
+  </g>
+  <circle cx="512" cy="560" r="52" fill="#FFFFFF"/>
+</svg>

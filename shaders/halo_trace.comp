@@ -1,0 +1,34 @@
+#version 450
+#extension GL_EXT_shader_atomic_float : require
+#extension GL_GOOGLE_include_directive : require
+// Traces rays through ice crystals and accumulates them into an equirect batch buffer.
+layout(local_size_x = 64) in;
+
+#include "halo_common.glsl"
+
+layout(std430, set = 0, binding = 5) buffer Batch { float batch[]; };  // W*H*3 floats
+layout(push_constant) uniform PC { uint seed; uint rays; } pc;
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint rpt = P.run.w;
+    uint W = P.counts.z, H = P.counts.w;
+    for (uint k = 0u; k < rpt; ++k) {
+        uint ray = gid * rpt + k;
+        if (ray >= pc.rays) return;
+        rngState = pcgHash(ray ^ pcgHash(pc.seed));
+        vec3 skyDir, color;
+        uint cls;
+        if (!traceOne(skyDir, color, cls)) continue;
+        if (((P.run.x >> cls) & 1u) == 0u) continue;  // Ophan class filter
+        float az = atan(skyDir.x, skyDir.y);
+        if (az < 0.0) az += TWO_PI;
+        float el = asin(clamp(skyDir.z, -1.0, 1.0));
+        uint x = min(W - 1u, uint(az / TWO_PI * float(W)));
+        uint y = min(H - 1u, uint((0.5 * PI - el) / PI * float(H)));
+        uint i = (y * W + x) * 3u;
+        atomicAdd(batch[i], color.r);
+        atomicAdd(batch[i + 1u], color.g);
+        atomicAdd(batch[i + 2u], color.b);
+    }
+}

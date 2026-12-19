@@ -1,0 +1,15 @@
+#version 450
+// Adds the batch buffer into the long-running accumulation buffer and clears the batch.
+// Batching keeps per-pixel float sums small enough that single precision stays accurate.
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 5) buffer Batch { float batch[]; };
+layout(std430, set = 0, binding = 6) buffer Accum { float accum[]; };
+layout(push_constant) uniform PC { uint count; uint clearAccum; } pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+    float a = pc.clearAccum != 0u ? 0.0 : accum[i];
+    accum[i] = a + batch[i];
+    batch[i] = 0.0;
+}
