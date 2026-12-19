@@ -1,0 +1,60 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Multiple-scattering LUT (Hillaire 2020, section 5.5): isotropic second-order transfer.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "atmosphere.glsl"
+layout(set = 0, binding = 2) uniform sampler2D transmittanceLut;
+layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D outImg;
+
+vec3 sunTransmittance(vec3 p, vec3 sun) {
+    float r = length(p);
+    return textureLod(transmittanceLut, transmittanceUv(r, dot(p / r, sun)), 0).rgb;
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(outImg);
+    if (any(greaterThanEqual(px, size))) return;
+    vec2 uv = (vec2(px) + 0.5) / vec2(size);
+    float cosSun = uv.x * 2.0 - 1.0;
+    float h = F.radii.x + clamp(uv.y, 0.0, 1.0) * (F.radii.y - F.radii.x - 0.01) + 0.005;
+    vec3 o = vec3(0, 0, h);
+    vec3 sun = vec3(sqrt(max(0.0, 1.0 - cosSun * cosSun)), 0, cosSun);
+
+    const int SQRT_DIRS = 8, STEPS = 20;
+    vec3 L2 = vec3(0), fms = vec3(0);
+    for (int a = 0; a < SQRT_DIRS; ++a)
+        for (int b = 0; b < SQRT_DIRS; ++b) {
+            float u = (float(a) + 0.5) / float(SQRT_DIRS), v = (float(b) + 0.5) / float(SQRT_DIRS);
+            float cz = 1.0 - 2.0 * u, sz = sqrt(max(0.0, 1.0 - cz * cz)), ph = 2.0 * PI * v;
+            vec3 d = vec3(sz * cos(ph), sz * sin(ph), cz);
+            float tGround = raySphere(o, d, F.radii.x);
+            float tTop = raySphere(o, d, F.radii.y);
+            float tMax = tGround > 0.0 ? tGround : tTop;
+            float dt = tMax / float(STEPS);
+            vec3 thr = vec3(1), L = vec3(0), f = vec3(0);
+            for (int i = 0; i < STEPS; ++i) {
+                vec3 p = o + d * ((float(i) + 0.5) * dt);
+                Medium m = sampleMedium(length(p) - F.radii.x);
+                vec3 sampleT = exp(-m.extinction * dt);
+                float shadow = raySphere(p, sun, F.radii.x) > 0.0 ? 0.0 : 1.0;
+                vec3 S = shadow * sunTransmittance(p, sun) * m.scattering / (4.0 * PI);
+                vec3 ext = max(m.extinction, vec3(1e-7));
+                L += thr * (S - S * sampleT) / ext;
+                f += thr * (m.scattering - m.scattering * sampleT) / ext;
+                thr *= sampleT;
+            }
+            if (tGround > 0.0) {
+                vec3 pg = o + d * tGround;
+                vec3 n = normalize(pg);
+                L += thr * sunTransmittance(pg, sun) * max(dot(n, sun), 0.0) * F.groundAlbedo.rgb / PI;
+            }
+            L2 += L;
+            fms += f;
+        }
+    float invN = 1.0 / float(SQRT_DIRS * SQRT_DIRS);
+    L2 *= invN;
+    fms *= invN;
+    vec3 psi = L2 / (1.0 - fms);
+    imageStore(outImg, px, vec4(psi, 1));
+}

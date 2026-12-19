@@ -1,0 +1,19 @@
+#version 450
+// Converts the accumulated ray weights into a normalized equirect halo texture: phase function / 4pi (sr^-1)
+// per pixel, so renderers sample it with ordinary hardware filtering.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, set = 0, binding = 0) readonly buffer Accum { float accum[]; };
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D outImg;
+layout(push_constant) uniform PC { float invLaunched; uint W; uint H; } pc;
+
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    const float PI = 3.14159265358979;
+    float eTop = 0.5 * PI - PI * float(p.y) / float(pc.H);
+    float eBot = 0.5 * PI - PI * float(p.y + 1u) / float(pc.H);
+    float solidAngle = 2.0 * PI / float(pc.W) * (sin(eTop) - sin(eBot));
+    uint k = (p.y * pc.W + p.x) * 3u;
+    vec3 v = vec3(accum[k], accum[k + 1u], accum[k + 2u]) * (pc.invLaunched / solidAngle);
+    imageStore(outImg, ivec2(p), vec4(min(v, vec3(60000.0)), 1.0));
+}

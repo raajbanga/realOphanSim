@@ -1,0 +1,60 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Sky-view LUT (Hillaire 2020, section 5.3) for the observer's altitude.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "atmosphere.glsl"
+layout(set = 0, binding = 2) uniform sampler2D transmittanceLut;
+layout(set = 0, binding = 3) uniform sampler2D multiScatterLut;
+layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D outImg;
+
+vec3 sunTransmittance(vec3 p, vec3 sun) {
+    float r = length(p);
+    return textureLod(transmittanceLut, transmittanceUv(r, dot(p / r, sun)), 0).rgb;
+}
+vec3 multiScatter(vec3 p, vec3 sun) {
+    float r = length(p);
+    vec2 uv = vec2(dot(p / r, sun) * 0.5 + 0.5, (r - F.radii.x) / (F.radii.y - F.radii.x));
+    return textureLod(multiScatterLut, uv, 0).rgb;
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(outImg);
+    if (any(greaterThanEqual(px, size))) return;
+    vec2 uv = (vec2(px) + 0.5) / vec2(size);
+    float h = F.radii.x + F.radii.z;
+    float cosVZ, cosLV;
+    skyViewParams(uv, h, cosVZ, cosLV);
+
+    // Frame with the sun in the x-z plane.
+    vec3 o = vec3(0, 0, h);
+    float sunCosZ = F.sunDir.z;
+    vec3 sun = normalize(vec3(sqrt(max(0.0, 1.0 - sunCosZ * sunCosZ)), 0, sunCosZ));
+    float sVZ = sqrt(max(0.0, 1.0 - cosVZ * cosVZ)), sLV = sqrt(max(0.0, 1.0 - cosLV * cosLV));
+    vec3 d = vec3(sVZ * cosLV, sVZ * sLV, cosVZ);
+
+    float tGround = raySphere(o, d, F.radii.x);
+    float tTop = raySphere(o, d, F.radii.y);
+    float tMax = tGround > 0.0 ? tGround : tTop;
+    tMax = min(tMax, 4000.0);
+    const int STEPS = 40;
+    float cosTheta = dot(d, sun);
+    float pR = rayleighPhase(cosTheta), pM = miePhase(F.mieExt.w, cosTheta);
+    vec3 L = vec3(0), thr = vec3(1);
+    // Quadratic step distribution: finer near the observer.
+    float tPrev = 0.0;
+    for (int i = 0; i < STEPS; ++i) {
+        float t1 = tMax * pow((float(i) + 1.0) / float(STEPS), 2.0);
+        float dt = t1 - tPrev;
+        vec3 p = o + d * (tPrev + 0.5 * dt);
+        tPrev = t1;
+        Medium m = sampleMedium(length(p) - F.radii.x);
+        vec3 sampleT = exp(-m.extinction * dt);
+        float shadow = raySphere(p, sun, F.radii.x) > 0.0 ? 0.0 : 1.0;
+        vec3 S = shadow * sunTransmittance(p, sun) * (m.scatR * pR + m.scatM * pM) + multiScatter(p, sun) * m.scattering;
+        vec3 ext = max(m.extinction, vec3(1e-7));
+        L += thr * (S - S * sampleT) / ext;
+        thr *= sampleT;
+    }
+    imageStore(outImg, px, vec4(L * F.sunDir.w, 1));
+}
